@@ -16,6 +16,63 @@ Most delivery software either gives you a clunky admin panel with no customer-fa
 
 ---
 
+## System Architecture
+
+```mermaid
+graph TB
+    subgraph CLIENT["🖥️ Client Layer (Browser)"]
+        CU[Customer Portal]
+        AG[Agent Portal]
+        AD[Admin Portal]
+        CB[AI Chatbot Widget]
+    end
+
+    subgraph SERVER["⚙️ Server Layer (Next.js on Vercel)"]
+        MW[Middleware\nJWT Route Guard]
+        AR[Auth Routes\n/api/auth]
+        OR[Order Routes\n/api/orders]
+        CR[Chat Route\n/api/chat]
+    end
+
+    subgraph LIBS["📦 Business Logic"]
+        AE[auto-assign.ts\nHaversine + Zone Sort]
+        RE[rate-engine.ts\nVolumetric Pricing]
+        GC[geocoder.ts\nNominatim API]
+        NO[notifications.ts\nNodemailer SMTP]
+    end
+
+    subgraph AI["🤖 AI Layer"]
+        GR[Groq Cloud\nLLaMA 3.1 — Primary]
+        GM[Google Gemini\n2.5 Flash — Fallback]
+    end
+
+    subgraph DB["🗄️ Data Layer"]
+        PR[Prisma ORM]
+        NE[(Neon PostgreSQL)]
+    end
+
+    subgraph EXT["🌐 External Services"]
+        NOM[Nominatim\nOpenStreetMap]
+        SM[SMTP\nEmail Delivery]
+    end
+
+    CLIENT --> MW
+    MW --> AR & OR & CR
+    OR --> AE & RE & GC & NO
+    CR --> GR & GM
+    GR & GM --> CR
+    CR --> PR
+    AE --> PR
+    RE --> PR
+    GC --> NOM
+    NO --> SM
+    AR --> PR
+    OR --> PR
+    PR --> NE
+```
+
+---
+
 ## Tech stack
 
 | Layer | What's used |

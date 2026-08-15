@@ -151,7 +151,7 @@ export default function NewOrderPage() {
           <hr className="border-purple-500/10" />
           <h2 className="text-lg font-semibold">📦 Package Details</h2>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {[
               { field: 'packageLength', label: 'Length (cm)' },
               { field: 'packageBreadth', label: 'Breadth (cm)' },
@@ -190,7 +190,7 @@ export default function NewOrderPage() {
           <hr className="border-purple-500/10" />
           <h2 className="text-lg font-semibold">🏷️ Order Type</h2>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="label">Order Type</label>
               <select value={form.orderType} onChange={(e) => update('orderType', e.target.value)} className="select">
@@ -285,7 +285,7 @@ export default function NewOrderPage() {
             </div>
           </div>
 
-          <div className="flex gap-3">
+          <div className="flex flex-col sm:flex-row gap-3">
             <button onClick={() => setStep(0)} className="btn-secondary flex-1 justify-center">
               ← Edit Order
             </button>
@@ -322,7 +322,7 @@ export default function NewOrderPage() {
             </div>
           )}
 
-          <div className="flex gap-3 mt-4">
+          <div className="flex flex-col-reverse sm:flex-row gap-3 mt-4">
             <button onClick={() => setStep(1)} className="btn-secondary flex-1 justify-center">
               ← Back
             </button>

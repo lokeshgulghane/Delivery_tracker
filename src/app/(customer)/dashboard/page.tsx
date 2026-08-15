@@ -41,7 +41,7 @@ export default async function CustomerDashboard() {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-3 gap-4 mb-8">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
         <div className="stat-card">
           <p className="text-sm text-slate-400 mb-1">Total Orders</p>
           <p className="text-3xl font-bold gradient-text">{totalOrders}</p>
@@ -57,12 +57,12 @@ export default async function CustomerDashboard() {
       </div>
 
       {/* Quick action */}
-      <div className="card-elevated mb-8 flex items-center justify-between">
+      <div className="card-elevated mb-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold mb-1">Ready to ship?</h2>
           <p className="text-sm text-slate-400">Place a new order and get an instant charge estimate</p>
         </div>
-        <Link href="/orders/new" className="btn-primary shrink-0">
+        <Link href="/orders/new" className="btn-primary shrink-0 w-full sm:w-auto text-center justify-center">
           + New Order
         </Link>
       </div>
