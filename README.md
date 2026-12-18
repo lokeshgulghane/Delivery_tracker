@@ -16,59 +16,89 @@ Most delivery software either gives you a clunky admin panel with no customer-fa
 
 ---
 
-## System Architecture
+## High-Level System Design (HLD)
 
 ```mermaid
-graph TB
-    subgraph CLIENT["🖥️ Client Layer (Browser)"]
-        CU[Customer Portal]
-        AG[Agent Portal]
-        AD[Admin Portal]
-        CB[AI Chatbot Widget]
+graph LR
+    %% CLIENTS & DRIVERS
+    subgraph USERS["👥 Users (Customers / Admins)"]
+        U1["Customer Web App"]
+        U2["Admin Dashboard"]
+        U3["AI Chatbot Client"]
     end
 
-    subgraph SERVER["⚙️ Server Layer (Next.js on Vercel)"]
-        MW[Middleware\nJWT Route Guard]
-        AR[Auth Routes\n/api/auth]
-        OR[Order Routes\n/api/orders]
-        CR[Chat Route\n/api/chat]
+    subgraph DRIVERS["🛵 Delivery Agents / Drivers"]
+        D1["Agent Mobile Web"]
+        D2["GPS Telemetry"]
     end
 
-    subgraph LIBS["📦 Business Logic"]
-        AE[auto-assign.ts\nHaversine + Zone Sort]
-        RE[rate-engine.ts\nVolumetric Pricing]
-        GC[geocoder.ts\nNominatim API]
-        NO[notifications.ts\nNodemailer SMTP]
+    %% GATEWAYS
+    subgraph GW["🌐 Edge & API Gateway"]
+        APIGW["LB + API Gateway<br/>───────────────<br/>• Auth & JWT Guard<br/>• Rate Limiting<br/>• Route Dispatch<br/>• SSL Termination"]
+        DRVGW["Agent Telemetry Gateway"]
     end
 
-    subgraph AI["🤖 AI Layer"]
-        GR[Groq Cloud\nLLaMA 3.1 — Primary]
-        GM[Google Gemini\n2.5 Flash — Fallback]
+    %% SERVICES & DATABASES
+    subgraph SERVICES["⚙️ Microservices & Logic"]
+        AUTH_SVC["Auth Service<br/>(NextAuth + bcrypt)"]
+        ORDER_SVC["Order & Booking Svc<br/>(Order Lifecycle)"]
+        PRICE_SVC["Pricing Engine<br/>(Volumetric & Rates)"]
+        GEO_SVC["Zone & Geo Svc<br/>(Turf.js + Nominatim)"]
+        MATCH_SVC["Auto-Dispatch / Matching Svc<br/>(Haversine Distance Sort)"]
+        NOTIF_SVC["Notification Svc<br/>(SMTP Email Dispatch)"]
+        AI_SVC["AI Agentic Svc<br/>(Tool-Calling Engine)"]
+        LOC_SVC["Driver Location Svc<br/>(Live GPS Updates)"]
     end
 
-    subgraph DB["🗄️ Data Layer"]
-        PR[Prisma ORM]
-        NE[(Neon PostgreSQL)]
+    subgraph DATABASES["🗄️ Persistence Layer (Neon DB)"]
+        USER_DB[("UserDB<br/>(Users, Roles)")]
+        ORDER_DB[("OrderDB<br/>(Orders, Events)")]
+        ZONE_DB[("Zone & RateDB<br/>(Polygons, Rates)")]
+        DRIVER_DB[("DriverDB<br/>(Profiles, Telemetry)")]
+        NOTIF_DB[("NotificationDB<br/>(Audit Logs)")]
     end
 
-    subgraph EXT["🌐 External Services"]
-        NOM[Nominatim\nOpenStreetMap]
-        SM[SMTP\nEmail Delivery]
+    %% EXTERNAL INTEGRATIONS
+    subgraph EXTERNAL["☁️ Third-Party / External Cloud"]
+        GROQ_AI["Groq Cloud / Gemini<br/>(LLaMA 3.1 LLM)"]
+        OSM["OpenStreetMap<br/>(Nominatim Geocoder)"]
+        SMTP_SERVER["Gmail SMTP Server<br/>(Transactional Mail)"]
     end
 
-    CLIENT --> MW
-    MW --> AR & OR & CR
-    OR --> AE & RE & GC & NO
-    CR --> GR & GM
-    GR & GM --> CR
-    CR --> PR
-    AE --> PR
-    RE --> PR
-    GC --> NOM
-    NO --> SM
-    AR --> PR
-    OR --> PR
-    PR --> NE
+    %% User Connections to Gateway
+    U1 & U2 & U3 --> APIGW
+    D1 & D2 --> DRVGW
+
+    %% Gateway to Services
+    APIGW --> AUTH_SVC
+    APIGW --> ORDER_SVC
+    APIGW --> AI_SVC
+    DRVGW --> LOC_SVC
+
+    %% Service to Service & DB Connections
+    AUTH_SVC --> USER_DB
+    
+    ORDER_SVC --> PRICE_SVC
+    ORDER_SVC --> GEO_SVC
+    ORDER_SVC --> ORDER_DB
+    ORDER_SVC --> MATCH_SVC
+    ORDER_SVC --> NOTIF_SVC
+
+    GEO_SVC --> ZONE_DB
+    GEO_SVC --> OSM
+
+    PRICE_SVC --> ZONE_DB
+
+    MATCH_SVC --> DRIVER_DB
+    MATCH_SVC --> ORDER_DB
+
+    LOC_SVC --> DRIVER_DB
+
+    NOTIF_SVC --> NOTIF_DB
+    NOTIF_SVC --> SMTP_SERVER
+
+    AI_SVC <--> GROQ_AI
+    AI_SVC --> ORDER_SVC
 ```
 
 ---

@@ -1,6 +1,16 @@
 import { createGroq } from '@ai-sdk/groq'
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
-import { streamText, tool, convertToModelMessages, LanguageModel } from 'ai'
+import {
+  streamText,
+  tool,
+  convertToModelMessages,
+  createUIMessageStream,
+  createUIMessageStreamResponse,
+  toUIMessageStream,
+  stepCountIs,
+  LanguageModel,
+  UIMessageChunk,
+} from 'ai'
 import { z } from 'zod'
 import { auth } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
@@ -14,17 +24,16 @@ import { OrderStatus, OrderType, PaymentType, Role } from '@prisma/client'
 export const maxDuration = 60
 
 // ── Model roster ──────────────────────────────────────────────────────────────
-// Groq: free tier — 14,400 req/day, ~500 tok/s, excellent tool-calling
-// Gemini: fallback in case Groq is down
+// Groq: free tier — fast inference, tool-calling support
+// Gemini: fallback in case Groq is unavailable or rate-limited
 function buildModels(): LanguageModel[] {
   const models: LanguageModel[] = []
 
   if (process.env.GROQ_API_KEY) {
     const groq = createGroq({ apiKey: process.env.GROQ_API_KEY })
-    // llama-3.1-8b-instant: 30,000 TPM limit (5x higher than 70b), very fast and stable
-    models.push(groq('llama-3.1-8b-instant'))
-    // llama-3.3-70b-versatile: fallback/higher capacity
-    models.push(groq('llama-3.3-70b-versatile'))
+    models.push(groq('openai/gpt-oss-20b'))
+    models.push(groq('qwen/qwen3.8-27b'))
+    models.push(groq('openai/gpt-oss-120b'))
   }
 
   if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
@@ -70,17 +79,29 @@ function isQuotaError(err: unknown): boolean {
   )
 }
 
+function formatChatError(err: unknown): string {
+  const msg = extractErrorMessage(err)
+  if (isQuotaError(err)) return '⚠️ Rate limit hit. Please wait 30 seconds and try again.'
+  const lower = msg.toLowerCase()
+  if (lower.includes('authentication') || lower.includes('api key') || lower.includes('invalid key')) {
+    return '⚠️ AI API key is invalid or expired. Please contact the administrator.'
+  }
+  return `⚠️ AI error: ${msg}`
+}
+
 /** Errors injected as a visible assistant message in the chat stream */
 function errorStream(message: string): Response {
-  const enc = new TextEncoder()
-  const stream = new ReadableStream({
-    start(c) {
-      c.enqueue(enc.encode(JSON.stringify({ type: 'text-delta', textDelta: message }) + '\n'))
-      c.enqueue(enc.encode(JSON.stringify({ type: 'finish', finishReason: 'error', usage: { promptTokens: 0, completionTokens: 0 } }) + '\n'))
-      c.close()
+  const id = 'err-msg'
+  const stream = createUIMessageStream({
+    execute: ({ writer }) => {
+      writer.write({ type: 'start' })
+      writer.write({ type: 'text-start', id })
+      writer.write({ type: 'text-delta', id, delta: message })
+      writer.write({ type: 'text-end', id })
+      writer.write({ type: 'finish', finishReason: 'error' })
     },
   })
-  return new Response(stream, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Vercel-AI-Data-Stream': 'v1' } })
+  return createUIMessageStreamResponse({ stream })
 }
 
 function trimHistory(msgs: any[], max = 16): any[] {
@@ -432,47 +453,109 @@ FORMAT:
     }),
   }
 
-  // ── Try each model until one works ────────────────────────────────────────
-  let lastErr: unknown = null
+  // ── Try each model until one produces output ──────────────────────────────
+  const stream = createUIMessageStream({
+    execute: async ({ writer }) => {
+      let lastErr: unknown = null
 
-  for (const model of models) {
-    try {
-      const modelName = (model as any).modelId ?? 'unknown'
-      console.log(`[chat] Trying model: ${modelName}`)
+      for (const model of models) {
+        const modelName = (model as { modelId?: string }).modelId ?? 'unknown'
+        console.log(`[chat] Trying model: ${modelName}`)
 
-      const result = streamText({
-        model,
-        system: systemPrompt,
-        messages: history,
-        tools,
-        maxSteps: 10,      // multi-step: geocode → detect zone → calc charge → create order
-        temperature: 0.15, // low temp = consistent, no hallucinations
-        onError: ({ error }) => {
-          console.error(`[chat] Stream error on ${modelName}:`, error)
-        },
-      })
+        let streamErr: unknown = null
+        let hasEmittedContent = false
+        const bufferedChunks: UIMessageChunk[] = []
 
-      return result.toUIMessageStreamResponse({
-        onError: (error) => {
-          const msg = extractErrorMessage(error)
-          console.error(`[chat] Stream error (${modelName}):`, msg)
-          if (isQuotaError(error)) return '⚠️ Rate limit hit. Please wait 30 seconds and try again.'
-          if (msg.includes('authentication') || msg.includes('API key') || msg.includes('invalid key'))
-            return '⚠️ AI API key is invalid or expired. Please contact the administrator.'
-          return `⚠️ AI error: ${msg}`
-        },
-      })
-    } catch (err) {
-      lastErr = err
-      console.warn(`[chat] Model failed at startup:`, (err as Error)?.message?.slice(0, 120))
-      // Continue to next model
-    }
-  }
+        try {
+          const result = streamText({
+            model,
+            system: systemPrompt,
+            messages: history,
+            tools,
+            stopWhen: stepCountIs(10), // multi-step: geocode → detect zone → calc charge → create order
+            temperature: 0.15,         // low temp = consistent, no hallucinations
+            maxRetries: models.length > 1 ? 0 : 2,
+            onError: ({ error }) => {
+              streamErr = error
+              console.error(`[chat] Stream error on ${modelName}:`, extractErrorMessage(error))
+            },
+          })
 
-  console.error('[chat] All models failed:', lastErr)
-  return errorStream(
-    isQuotaError(lastErr)
-      ? '⚠️ All AI models are rate-limited. Please wait 1 minute and try again.'
-      : '⚠️ AI assistant is temporarily unavailable. Please try again in a moment.'
-  )
+          const uiStream = toUIMessageStream({
+            stream: result.fullStream,
+            tools,
+            sendReasoning: false,
+            onError: (error) => {
+              streamErr = error
+              return formatChatError(error)
+            },
+          })
+
+          const reader = uiStream.getReader()
+          try {
+            while (true) {
+              const { done, value: chunk } = await reader.read()
+              if (done) break
+
+              if (!hasEmittedContent) {
+                if (chunk.type === 'error') {
+                  lastErr = streamErr ?? chunk.errorText
+                  console.warn(`[chat] Model ${modelName} failed before output, trying fallback…`)
+                  break
+                }
+                if (chunk.type === 'finish') {
+                  // Model ended without emitting text or tool calls
+                  lastErr = streamErr ?? new Error(`Model ${modelName} finished with no output`)
+                  console.warn(`[chat] Model ${modelName} produced empty output, trying fallback…`)
+                  break
+                }
+                if (
+                  chunk.type === 'start' ||
+                  chunk.type === 'start-step' ||
+                  chunk.type === 'finish-step' ||
+                  chunk.type === 'reasoning-start' ||
+                  chunk.type === 'reasoning-delta' ||
+                  chunk.type === 'reasoning-end'
+                ) {
+                  bufferedChunks.push(chunk)
+                  continue
+                }
+
+                hasEmittedContent = true
+                for (const pending of bufferedChunks) {
+                  writer.write(pending)
+                }
+                bufferedChunks.length = 0
+                writer.write(chunk)
+              } else {
+                writer.write(chunk)
+              }
+            }
+          } finally {
+            reader.releaseLock()
+          }
+
+          if (hasEmittedContent) {
+            return
+          }
+        } catch (err) {
+          lastErr = err
+          console.warn(`[chat] Model ${modelName} threw before streaming:`, extractErrorMessage(err))
+        }
+      }
+
+      console.error('[chat] All models failed:', lastErr)
+      const fallbackMsg = isQuotaError(lastErr)
+        ? '⚠️ All AI models are rate-limited. Please wait 1 minute and try again.'
+        : formatChatError(lastErr ?? 'AI assistant is temporarily unavailable.')
+      const id = 'err-fallback'
+      writer.write({ type: 'start' })
+      writer.write({ type: 'text-start', id })
+      writer.write({ type: 'text-delta', id, delta: fallbackMsg })
+      writer.write({ type: 'text-end', id })
+      writer.write({ type: 'finish', finishReason: 'error' })
+    },
+  })
+
+  return createUIMessageStreamResponse({ stream })
 }
